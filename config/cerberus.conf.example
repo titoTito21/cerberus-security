@@ -1,0 +1,231 @@
+# ============================================================================
+# Cerberus Security - Configuration File
+# Copy to /etc/cerberus/cerberus.conf and customize for your server
+# ============================================================================
+
+[general]
+# Log directory for intrusion logs
+log_dir = /var/log/cerberus
+
+# IP whitelist (comma-separated, never blocked)
+whitelist = 127.0.0.1, ::1
+
+# Global lockdown auto-release timeout (seconds)
+lockdown_auto_release = 300
+
+# Alert cooldown - auto-reset to NORMAL after this many seconds of no activity
+alert_cooldown = 120
+
+# ============================================================================
+# BRUTE FORCE DETECTION (SSH + any login system)
+# ============================================================================
+
+[brute_force]
+# Failed logins before ALERT (log only, no action)
+alert_threshold = 8
+
+# Failed logins before LOCKDOWN (IP banned)
+lockdown_threshold = 15
+
+# Failed logins before CERBERUS (permaban + active defense)
+cerberus_threshold = 30
+
+# Time window for counting failures (seconds)
+window = 120
+
+# ============================================================================
+# DDoS DETECTION
+# ============================================================================
+
+[ddos]
+# Connections per IP before ALERT
+alert_connections = 50
+
+# Connections per IP before IP ban
+lockdown_connections = 100
+
+# Connections per IP before CERBERUS
+cerberus_connections = 200
+
+# Total connections from ALL IPs before GLOBAL lockdown
+distributed_threshold = 500
+
+# Time window for counting connections (seconds)
+window = 10
+
+# ============================================================================
+# MESSAGE FLOOD DETECTION (WebSocket, TCP, etc.)
+# ============================================================================
+
+[message_flood]
+# Messages per second before ALERT
+alert_rate = 100
+
+# Window for rate calculation (seconds)
+window = 5
+
+# ============================================================================
+# SSH HONEYPOT
+# ============================================================================
+
+[honeypot]
+# Enable SSH honeypot
+enabled = true
+
+# Port for fake SSH server (your real SSH should be on a non-standard port)
+port = 2222
+
+# Bind address
+host = 0.0.0.0
+
+# Fake hostname shown to attackers
+hostname = prod-server-01
+
+# Fake OS name
+os_name = Ubuntu 22.04.3 LTS
+
+# ============================================================================
+# AUTH LOG MONITOR (real SSH)
+# ============================================================================
+
+[auth_monitor]
+# Enable auth.log monitoring
+enabled = true
+
+# Path to auth.log
+log_path = /var/log/auth.log
+
+# Poll interval (seconds)
+poll_interval = 1.0
+
+# ============================================================================
+# FIREWALL INTEGRATION
+# ============================================================================
+
+[firewall]
+# Backend: auto, iptables, nftables, ufw
+# 'auto' will detect the best available backend
+backend = auto
+
+# Persistent bans file (restored on reboot)
+persistent_bans_file = /etc/cerberus/permanent_bans.txt
+
+# ============================================================================
+# ACTIVE DEFENSE - TARPIT
+# ============================================================================
+
+[tarpit]
+# Enable SSH tarpit (wastes attacker's time)
+enabled = true
+
+# Delay between sending each line to trapped attacker (seconds)
+delay = 10.0
+
+# Maximum concurrent trapped connections
+max_clients = 4096
+
+# Port (usually same as honeypot, or separate)
+# Set to 0 to use honeypot port
+port = 0
+
+# ============================================================================
+# ACTIVE DEFENSE - BANDWIDTH THROTTLE
+# ============================================================================
+
+[throttle]
+# Enable bandwidth throttling for attackers (requires tc)
+enabled = false
+
+# Network interface to apply throttling on
+interface = eth0
+
+# Bandwidth limit for throttled IPs
+rate = 1kbit
+
+# ============================================================================
+# ACTIVE DEFENSE - PORT SCAN DETECTION
+# ============================================================================
+
+[portscan]
+# Enable port scan trap
+enabled = true
+
+# Trap ports (comma-separated)
+# These should be ports your server does NOT use
+ports = 21, 23, 3306, 5432, 6379, 27017, 8080, 9200
+
+# ============================================================================
+# HTTP SHIELD (for web servers)
+# ============================================================================
+
+[http]
+# Enable HTTP protection
+enabled = false
+
+# Max requests per second per IP before rate limiting
+max_requests_per_second = 50
+
+# Hard ban threshold (requests in rate window)
+burst_threshold = 200
+
+# Rate window (seconds)
+rate_window = 10
+
+# Number of suspicious path probes before ban
+path_probe_threshold = 5
+
+# Max request body size (bytes, 10MB default)
+max_body_size = 10485760
+
+# Bot detection score threshold (0-100)
+bot_score_threshold = 70
+
+# Max HTTP errors per minute before alert
+max_errors_per_minute = 30
+
+# Slowloris detection timeout (seconds)
+slowloris_threshold = 20
+
+# Additional suspicious paths (comma-separated)
+# extra_suspicious_paths = /my-admin, /secret-panel
+
+# Allowed path prefixes that bypass scanning detection (comma-separated)
+# allowed_paths = /api/v1, /static
+
+# ============================================================================
+# PROOF-OF-WORK CHALLENGES
+# ============================================================================
+
+[challenges]
+# Enable computational challenges for suspicious IPs
+enabled = false
+
+# Difficulty levels (number of leading zero bits in SHA-256 hash)
+# Higher = exponentially more work for the attacker
+difficulty_normal = 4
+difficulty_suspicious = 16
+difficulty_attacker = 24
+difficulty_botnet = 28
+
+# How long a solved challenge grants access (seconds)
+token_ttl = 300
+
+# How long to solve a challenge before it expires (seconds)
+challenge_ttl = 120
+
+# ============================================================================
+# NOTIFICATIONS
+# ============================================================================
+
+[notifications]
+# Webhook URL for alerts (POST JSON)
+# webhook_url = https://hooks.slack.com/services/XXX/YYY/ZZZ
+
+# Email notifications (requires SMTP)
+# email_to = admin@example.com
+# email_from = cerberus@example.com
+# smtp_host = localhost
+# smtp_port = 25
+
+# Notify on these threat levels (comma-separated: alert, lockdown, cerberus)
+notify_levels = lockdown, cerberus

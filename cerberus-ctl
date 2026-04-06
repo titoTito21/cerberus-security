@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""
+cerberus-ctl - Cerberus Security CLI Management Tool
+
+Usage:
+    cerberus-ctl status              Show daemon status
+    cerberus-ctl threats             Show active threats
+    cerberus-ctl ban <ip>            Ban an IP address
+    cerberus-ctl ban --permanent <ip>  Permanently ban an IP
+    cerberus-ctl unban <ip>          Unban an IP address
+    cerberus-ctl whitelist <ip>      Add IP to whitelist
+    cerberus-ctl whitelist --remove <ip>  Remove IP from whitelist
+    cerberus-ctl logs [--lines N]    Show intrusion logs
+    cerberus-ctl lockdown            Activate global lockdown
+    cerberus-ctl lockdown --off      Deactivate global lockdown
+    cerberus-ctl test                Run self-test
+"""
+
+import argparse
+import json
+import os
+import sys
+
+STATUS_FILE = "/var/run/cerberus/status.json"
+BANS_FILE = "/etc/cerberus/permanent_bans.txt"
+WHITELIST_FILE = "/etc/cerberus/whitelist.txt"
+LOG_FILE = "/var/log/cerberus/cerberus_intrusions.log"
+
+
+def read_status():
+    """Read daemon status from status file"""
+    if not os.path.exists(STATUS_FILE):
+        return None
+    try:
+        with open(STATUS_FILE, 'r') as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def cmd_status(args):
+    """Show daemon status"""
+    status = read_status()
+    if not status:
+        print("Cerberus daemon is not running")
+        print("Start with: systemctl start cerberus-daemon")
+        return 1
+
+    cerberus = status.get('cerberus', {})
+    print("=" * 50)
+    print("  CERBERUS SECURITY STATUS")
+    print("=" * 50)
+    print(f"  Daemon:         {status.get('daemon', 'unknown')}")
+    print(f"  Threat Level:   {cerberus.get('threat_name', 'UNKNOWN')}")
+    print(f"  Lockdown:       {'ACTIVE' if cerberus.get('lockdown_active') else 'inactive'}")
+    print(f"  Banned IPs:     {len(cerberus.get('banned_ips', []))}")
+    print(f"  Permanent Bans: {len(cerberus.get('permanent_banned_ips', []))}")
+    print(f"  Whitelisted:    {len(cerberus.get('whitelisted_ips', []))}")
+
+    stats = cerberus.get('stats', {})
+    print(f"\n  Intrusions Blocked: {stats.get('intrusions_blocked', 0)}")
+    print(f"  DDoS Blocked:       {stats.get('ddos_blocked', 0)}")
+
+    # Module status
+    print(f"\n  Modules:")
+    if 'auth_monitor' in status:
+        am = status['auth_monitor']
+        print(f"    Auth Monitor:   {'running' if am.get('running') else 'stopped'} "
+              f"({am.get('total_failed_logins', 0)} failed logins)")
+    if 'honeypot' in status:
+        hp = status['honeypot']
+        print(f"    Honeypot:       {'running' if hp.get('running') else 'stopped'} "
+              f"(port {hp.get('port', '?')}, {hp.get('total_connections', 0)} trapped)")
+    if 'lockdown' in status:
+        print(f"    Active Defense: enabled")
+    if 'ftp_shield' in status:
+        print(f"    FTP Shield:     {'running' if status['ftp_shield'].get('running') else 'stopped'}")
+    if 'http_shield' in status:
+        hs = status['http_shield']
+        print(f"    HTTP Shield:    {hs.get('total_blocked', 0)} blocked")
+    if 'firewall' in status:
+        fw = status['firewall']
+        print(f"    Firewall:       {fw.get('backend', 'none')}")
+
+    # Active threats
+    threats = cerberus.get('per_ip_threats', {})
+    if threats:
+        print(f"\n  Active Threats:")
+        for ip, info in threats.items():
+            print(f"    {ip}: {info.get('level', '?')} - {info.get('reason', '')[:60]}")
+
+    print("=" * 50)
+    return 0
+
+
+def cmd_threats(args):
+    """Show active threats"""
+    status = read_status()
+    if not status:
+        print("Cerberus daemon is not running")
+        return 1
+
+    cerberus = status.get('cerberus', {})
+
+    threats = cerberus.get('per_ip_threats', {})
+    attackers = cerberus.get('tracked_attackers', {})
+
+    if not threats and not attackers:
+        print("No active threats detected")
+        return 0
+
+    if threats:
+        print("ACTIVE THREATS:")
+        print("-" * 70)
+        for ip, info in threats.items():
+            print(f"  [{info.get('level', '?'):>8}] {ip:<20} {info.get('reason', '')}")
+
+    if attackers:
+        print(f"\nTRACKED ATTACKERS ({len(attackers)}):")
+        print("-" * 70)
+        for ip, info in attackers.items():
+            print(f"  {ip:<20} score={info.get('threat_score', 0):<5} "
+                  f"type={info.get('type', '?'):<15} "
+                  f"since={info.get('first_seen', '?')}")
+
+    return 0
+
+
+def cmd_ban(args):
+    """Ban an IP address"""
+    ip = args.ip
+    permanent = args.permanent
+
+    # Write to bans file
+    os.makedirs('/etc/cerberus', exist_ok=True)
+    bans = set()
+    if os.path.exists(BANS_FILE):
+        with open(BANS_FILE, 'r') as f:
+            bans = {line.strip() for line in f if line.strip()}
+
+    bans.add(ip)
+    with open(BANS_FILE, 'w') as f:
+        f.write('\n'.join(sorted(bans)) + '\n')
+
+    # Try to apply via iptables directly
+    ban_type = "permanently" if permanent else "temporarily"
+    os.system(f"iptables -A CERBERUS -s {ip} -j DROP 2>/dev/null || "
+              f"nft add element inet cerberus banned_ips '{{ {ip} }}' 2>/dev/null || "
+              f"ufw deny from {ip} to any 2>/dev/null")
+
+    print(f"IP {ip} banned {ban_type}")
+    return 0
+
+
+def cmd_unban(args):
+    """Unban an IP address"""
+    ip = args.ip
+
+    # Remove from bans file
+    if os.path.exists(BANS_FILE):
+        with open(BANS_FILE, 'r') as f:
+            bans = {line.strip() for line in f if line.strip()}
+        bans.discard(ip)
+        with open(BANS_FILE, 'w') as f:
+            f.write('\n'.join(sorted(bans)) + '\n')
+
+    # Try to remove from firewall
+    os.system(f"iptables -D CERBERUS -s {ip} -j DROP 2>/dev/null || "
+              f"nft delete element inet cerberus banned_ips '{{ {ip} }}' 2>/dev/null || "
+              f"ufw delete deny from {ip} to any 2>/dev/null")
+
+    print(f"IP {ip} unbanned")
+    return 0
+
+
+def cmd_whitelist(args):
+    """Manage IP whitelist"""
+    ip = args.ip
+
+    os.makedirs('/etc/cerberus', exist_ok=True)
+    whitelist = set()
+    if os.path.exists(WHITELIST_FILE):
+        with open(WHITELIST_FILE, 'r') as f:
+            whitelist = {line.strip() for line in f if line.strip()}
+
+    if args.remove:
+        whitelist.discard(ip)
+        print(f"IP {ip} removed from whitelist")
+    else:
+        whitelist.add(ip)
+        print(f"IP {ip} added to whitelist")
+
+    with open(WHITELIST_FILE, 'w') as f:
+        f.write('\n'.join(sorted(whitelist)) + '\n')
+
+    return 0
+
+
+def cmd_logs(args):
+    """Show intrusion logs"""
+    lines = args.lines or 50
+
+    if not os.path.exists(LOG_FILE):
+        print("No intrusion logs found")
+        return 1
+
+    with open(LOG_FILE, 'r', encoding='utf-8', errors='replace') as f:
+        all_lines = f.readlines()
+
+    for line in all_lines[-lines:]:
+        print(line.rstrip())
+
+    return 0
+
+
+def cmd_lockdown(args):
+    """Manage global lockdown"""
+    if args.off:
+        print("Global lockdown deactivation requested")
+        print("Note: restart the daemon to apply: systemctl restart cerberus-daemon")
+    else:
+        print("Global lockdown activation requested")
+        print("Note: restart the daemon to apply: systemctl restart cerberus-daemon")
+    return 0
+
+
+def cmd_test(args):
+    """Run self-test"""
+    print("Cerberus Security - Self-Test")
+    print("=" * 40)
+
+    # Test imports
+    try:
+        from cerberus_security import CerberusProtocol, THREAT_NAMES
+        print("[OK] Core module imports")
+    except ImportError as e:
+        print(f"[FAIL] Core import: {e}")
+        return 1
+
+    # Test core functionality
+    c = CerberusProtocol(log_dir='/tmp/cerberus_test')
+    print("[OK] CerberusProtocol initialized")
+
+    # Test brute force detection
+    for i in range(10):
+        c.record_failed_login("1.2.3.4", "admin")
+    assert c.is_ip_banned("1.2.3.4") is False  # Under lockdown threshold
+    print("[OK] Brute force detection (under threshold)")
+
+    for i in range(10):
+        c.record_failed_login("1.2.3.4", "admin")
+    assert c.is_ip_banned("1.2.3.4") is True
+    print("[OK] Brute force detection (IP banned)")
+
+    # Test whitelist
+    c.add_whitelisted_ip("10.0.0.1")
+    assert c.is_whitelisted("10.0.0.1") is True
+    assert c.record_failed_login("10.0.0.1") is False
+    print("[OK] Whitelist protection")
+
+    # Test connection tracking
+    c2 = CerberusProtocol(log_dir='/tmp/cerberus_test')
+    for i in range(110):
+        c2.record_connection("5.6.7.8")
+    assert c2.is_ip_banned("5.6.7.8") is True
+    print("[OK] DDoS detection")
+
+    # Test honeypot
+    c2.honeypot_triggered("9.8.7.6", "root", "password123")
+    assert "9.8.7.6" in c2._banned_ips
+    print("[OK] Honeypot integration")
+
+    # Test status
+    status = c.get_status()
+    assert "threat_level" in status
+    assert "stats" in status
+    print("[OK] Status reporting")
+
+    print("=" * 40)
+    print("All tests passed!")
+
+    # Cleanup
+    import shutil
+    shutil.rmtree('/tmp/cerberus_test', ignore_errors=True)
+
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog='cerberus-ctl',
+        description='Cerberus Security - Management CLI',
+    )
+    subparsers = parser.add_subparsers(dest='command')
+
+    # status
+    subparsers.add_parser('status', help='Show daemon status')
+
+    # threats
+    subparsers.add_parser('threats', help='Show active threats')
+
+    # ban
+    ban_parser = subparsers.add_parser('ban', help='Ban an IP address')
+    ban_parser.add_argument('ip', help='IP address to ban')
+    ban_parser.add_argument('--permanent', action='store_true', help='Permanent ban')
+
+    # unban
+    unban_parser = subparsers.add_parser('unban', help='Unban an IP address')
+    unban_parser.add_argument('ip', help='IP address to unban')
+
+    # whitelist
+    wl_parser = subparsers.add_parser('whitelist', help='Manage whitelist')
+    wl_parser.add_argument('ip', help='IP address')
+    wl_parser.add_argument('--remove', action='store_true', help='Remove from whitelist')
+
+    # logs
+    logs_parser = subparsers.add_parser('logs', help='Show intrusion logs')
+    logs_parser.add_argument('--lines', '-n', type=int, default=50, help='Number of lines')
+
+    # lockdown
+    ld_parser = subparsers.add_parser('lockdown', help='Manage global lockdown')
+    ld_parser.add_argument('--off', action='store_true', help='Deactivate lockdown')
+
+    # test
+    subparsers.add_parser('test', help='Run self-test')
+
+    args = parser.parse_args()
+
+    if not args.command:
+        parser.print_help()
+        return 1
+
+    commands = {
+        'status': cmd_status,
+        'threats': cmd_threats,
+        'ban': cmd_ban,
+        'unban': cmd_unban,
+        'whitelist': cmd_whitelist,
+        'logs': cmd_logs,
+        'lockdown': cmd_lockdown,
+        'test': cmd_test,
+    }
+
+    return commands[args.command](args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

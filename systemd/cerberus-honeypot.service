@@ -1,0 +1,22 @@
+[Unit]
+Description=Cerberus Security - SSH Honeypot
+After=cerberus-daemon.service
+Requires=cerberus-daemon.service
+Documentation=https://github.com/titosoft/cerberus-security
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/cerberus-daemon -c /etc/cerberus/cerberus.conf
+Restart=always
+RestartSec=5
+
+# Needs root for low port binding (if using port 22)
+User=root
+Group=root
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cerberus-honeypot
+
+[Install]
+WantedBy=multi-user.target

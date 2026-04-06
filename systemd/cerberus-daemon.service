@@ -1,0 +1,30 @@
+[Unit]
+Description=Cerberus Security - Intrusion Detection & Active Defense Daemon
+After=network.target
+Documentation=https://github.com/titosoft/cerberus-security
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/cerberus-daemon -c /etc/cerberus/cerberus.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=5
+
+# Security hardening
+User=root
+Group=root
+NoNewPrivileges=no
+ProtectSystem=strict
+ReadWritePaths=/var/log/cerberus /var/run/cerberus /etc/cerberus
+
+# Runtime directory
+RuntimeDirectory=cerberus
+RuntimeDirectoryMode=0755
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cerberus
+
+[Install]
+WantedBy=multi-user.target
